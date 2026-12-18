@@ -5,6 +5,7 @@
 //! - `--no-audio`           start without opening an audio device
 //! - `--no-help`            do not show the first-run help window
 //! - `--demo`               start with demo content (used for screenshots)
+//! - `--wizard`             open the song wizard at start (with `--demo`: showing a result)
 //! - `--tab <sound|pads|notes>`  bottom tab to open at start
 //! - `--lang <en|de>`       override the UI language for this run
 //! - `--theme <dark|light>` override the appearance for this run
@@ -52,6 +53,24 @@ fn audio_test(out: &str) {
     let _ = std::fs::write(out, rep);
 }
 
+/// Graphics backends to render with.
+///
+/// Direct3D 12 is preferred: with Vulkan, Windows has to wait for the app to
+/// draw a frame on every step of moving or resizing the window, which makes
+/// dragging it around visibly jerky. Vulkan and OpenGL remain the fallback
+/// for machines without Direct3D 12, and `WGPU_BACKEND` overrides the choice.
+fn graphics_backends() -> wgpu::Backends {
+    if let Some(chosen) = wgpu::util::backend_bits_from_env() {
+        return chosen;
+    }
+    let dx12 = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..Default::default() });
+    if dx12.enumerate_adapters(wgpu::Backends::DX12).is_empty() {
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    } else {
+        wgpu::Backends::DX12
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
@@ -64,15 +83,19 @@ fn main() -> eframe::Result<()> {
         no_audio: has("--no-audio"),
         no_help: has("--no-help"),
         demo: has("--demo"),
+        wizard: has("--wizard"),
         tab: value_of("--tab").cloned(),
         lang: value_of("--lang").and_then(|code| i18n::Lang::from_code(code)),
         theme: value_of("--theme").and_then(|code| ui::ThemeMode::from_code(code)),
     };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GaragaBand")
+            .with_icon(icon)
             .with_inner_size([1500.0, 900.0])
             .with_min_inner_size([1100.0, 700.0]),
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration { supported_backends: graphics_backends(), ..Default::default() },
         ..Default::default()
     };
     eframe::run_native("GaragaBand", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, opts)))))

@@ -9,6 +9,7 @@
 //! - `config`      persisted user settings
 //! - `input`       keyboard shortcuts and the computer keyboard as an instrument
 //! - `file_ops`    new / open / save / export
+//! - `wizard`      detects tempo, key and levels from a few seconds of playing
 //! - `top_bar`, `arrange`, `inspector`, `status_bar`, `dialogs`: the panels
 
 mod arrange;
@@ -21,6 +22,7 @@ mod status_bar;
 mod theme;
 mod top_bar;
 mod widgets;
+mod wizard;
 
 use crate::audio::{AudioConfig, AudioHandle, AudioStatus, MidiManager};
 use crate::dsp::drums::{beat_hits, render_beat, BEATS};
@@ -44,6 +46,8 @@ pub struct StartOptions {
     pub no_help: bool,
     /// Fill the song with demo content (for screenshots).
     pub demo: bool,
+    /// Open the song wizard right away; with `demo` it shows a sample result.
+    pub wizard: bool,
     /// Tab of the bottom panel to open: `sound`, `pads` or `notes`.
     pub tab: Option<String>,
     /// Language for this run instead of the saved one.
@@ -100,10 +104,14 @@ pub struct App {
     rename: Option<u64>,
     /// Track waiting for a delete confirmation.
     confirm_delete: Option<u64>,
+    /// The song wizard, while its window is open.
+    wizard: Option<wizard::Wizard>,
     /// Pending note-offs of notes previewed in the note editor.
     preview_off: Vec<(Instant, u8)>,
     /// Result message of the background export thread.
     export_result: Arc<Mutex<Option<String>>>,
+    /// Auto-mastering is analysing the song in the background.
+    mastering_busy: Arc<std::sync::atomic::AtomicBool>,
     no_audio: bool,
     midi_seen: u32,
     midi_flash: Instant,
@@ -180,8 +188,10 @@ impl App {
             octave: 0,
             rename: None,
             confirm_delete: None,
+            wizard: opts.wizard.then(|| if opts.demo { wizard::Wizard::demo() } else { wizard::Wizard::new() }),
             preview_off: vec![],
             export_result: Arc::new(Mutex::new(None)),
+            mastering_busy: Arc::default(),
             no_audio: opts.no_audio,
             midi_seen: 0,
             midi_flash: Instant::now() - Duration::from_secs(10),
@@ -240,6 +250,8 @@ impl App {
         let comp = (comp_ms * snap.sr / 1000.0) as i64;
         {
             let mut e = self.engine.lock();
+            // the master track's look-ahead delays what you hear as well
+            let comp = comp + e.master_latency();
             if e.latency_comp != comp {
                 e.latency_comp = comp;
             }

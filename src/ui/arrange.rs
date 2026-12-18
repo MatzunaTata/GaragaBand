@@ -7,6 +7,21 @@ use crate::engine::{ClipSnap, Snapshot, TrackKind, TrackParams, TrackPreset, Tra
 use crate::i18n::tr;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder};
 
+/// Draws waveform peaks as one vertical line per pixel column in `xs`.
+/// `x0` is where `peaks[0]` sits and `spp` is the number of peak values per pixel.
+fn paint_wave(pt: &egui::Painter, peaks: &[f32], x0: f32, xs: std::ops::Range<f32>, spp: f64, mid: f32, hh: f32) {
+    for x in xs.start as i32..xs.end as i32 {
+        let i0 = ((x as f32 - x0) as f64 * spp) as usize;
+        let i1 = (((x + 1) as f32 - x0) as f64 * spp).ceil() as usize;
+        let mut pk = 0.0f32;
+        for v in peaks.iter().take(i1.max(i0 + 1)).skip(i0) {
+            pk = pk.max(*v);
+        }
+        let h = (pk.powf(0.8) * hh * 1.3).clamp(0.5, hh);
+        pt.vline(x as f32 + 0.5, mid - h..=mid + h, Stroke::new(1.0f32, Color32::from_white_alpha(210)));
+    }
+}
+
 impl App {
     pub(super) fn arrange(&mut self, ui: &mut egui::Ui, snap: &Snapshot, edit: &mut [TrackParams]) {
         let beat_len = snap.sr as f64 * 60.0 / snap.tr.bpm as f64;
@@ -105,6 +120,7 @@ impl App {
             for (i, t) in snap.tracks.iter().enumerate() {
                 self.track_row(ui, snap, t, &mut edit[i], beat_len);
             }
+            self.master_row(ui, snap);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("New track:", "Neue Spur:")).font(semibold(14.5)));
@@ -202,6 +218,92 @@ impl App {
         self.lane(ui, lrect, snap, t, beat_len, col);
     }
 
+    /// The master track: all tracks run together here and get mastered.
+    fn master_row(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        use std::sync::atomic::Ordering;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+        let hrect = Rect::from_min_size(rect.min, vec2(HEADER_W - 6.0, ROW_H - 3.0));
+        let lrect = Rect::from_min_max(pos2(rect.left() + HEADER_W, rect.top()), pos2(rect.right(), rect.bottom() - 3.0));
+        let mut m = snap.mastering;
+        let col = pal().amber;
+        ui.painter().rect_filled(hrect, 10.0, if m.on { mix(pal().card, col, 0.12) } else { pal().card });
+        ui.painter().rect_stroke(hrect, 10.0, Stroke::new(1.0f32, mix(pal().border, col, 0.5)));
+        let meter = Rect::from_min_size(pos2(hrect.right() - 15.0, hrect.top() + 9.0), vec2(5.0, hrect.height() - 18.0));
+        paint_meter(ui.painter(), meter, snap.meter[0].max(snap.meter[1]), true);
+
+        let busy = self.mastering_busy.load(Ordering::Relaxed);
+        let inner = Rect::from_min_max(hrect.min + vec2(10.0, 7.0), hrect.max - vec2(26.0, 6.0));
+        let mut ui2 = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::LEFT)));
+        let ui2 = &mut ui2;
+        ui2.horizontal(|ui| {
+            let (b, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+            ui.painter().rect_filled(b, 8.0, col);
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, "🎚", FontId::proportional(15.0), Color32::WHITE);
+            ui.label(RichText::new(tr("Master", "Master")).font(semibold(16.0)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.toggle_value(&mut m.on, tr("Mastering", "Mastering")).on_hover_text(tr(
+                    "Mastering on the sum of all tracks: a gentle compressor and a limiter\nthat keeps every peak below -1 dB. You hear it while playing,\nand the export sounds exactly the same.",
+                    "Mastering auf der Summe aller Spuren: ein sanfter Kompressor und ein Limiter,\nder jede Spitze unter -1 dB hält. Du hörst es schon beim Abspielen,\nder Export klingt genau so.",
+                ));
+            });
+        });
+        ui2.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let auto = ui
+                .add_enabled(!busy && !snap.tr.recording, egui::Button::new(if busy { tr("⏳ Analysing…", "⏳ Analysiere…") } else { tr("✨ Auto-mastering", "✨ Auto-Mastering") }))
+                .on_hover_text(tr(
+                    "Listens to the whole song and sets the loudness so it is as loud\nas songs on Spotify or YouTube (-14 LUFS).",
+                    "Hört den ganzen Song durch und stellt die Lautheit so ein, dass er so laut ist\nwie Songs auf Spotify oder YouTube (-14 LUFS).",
+                ));
+            if auto.clicked() {
+                self.mastering_busy.store(true, Ordering::Relaxed);
+                self.say(tr("Auto-mastering… listening to the song", "Auto-Mastering… höre den Song durch"));
+                let (eng, res, flag) = (self.engine.clone(), self.export_result.clone(), self.mastering_busy.clone());
+                std::thread::spawn(move || {
+                    let msg = match crate::project::auto_master(&eng) {
+                        Ok((gain, before, after)) => crate::trf!(
+                            "Auto-mastering: {:+.1} dB, loudness {:.0} → {:.0} LUFS",
+                            "Auto-Mastering: {:+.1} dB, Lautheit {:.0} → {:.0} LUFS",
+                            gain,
+                            before,
+                            after
+                        ),
+                        Err(e) => crate::trf!("Auto-mastering failed: {}", "Auto-Mastering fehlgeschlagen: {}", e),
+                    };
+                    *res.lock() = Some(msg);
+                    flag.store(false, Ordering::Relaxed);
+                });
+            }
+            ui.add_enabled(m.on, egui::DragValue::new(&mut m.gain_db).range(-12.0..=24.0).speed(0.1).fixed_decimals(1).suffix(" dB"))
+                .on_hover_text(tr("Loudness: how hard the mix is driven into the limiter", "Lautheit: wie stark der Mix in den Limiter gefahren wird"));
+        });
+        if m != snap.mastering {
+            self.engine.lock().mastering = m;
+        }
+
+        // lane: what the master track is doing right now
+        let pt = ui.painter_at(lrect);
+        pt.rect_filled(lrect, 8.0, mix(pal().lane, col, 0.06));
+        let red = snap.master_reduction;
+        let text = if !m.on {
+            tr("Mastering off – only a protective limiter against clipping.", "Mastering aus – nur ein Schutz-Limiter gegen Übersteuern.").to_string()
+        } else {
+            crate::trf!(
+                "All tracks meet here · compressor + limiter (max. -1 dB) · reduction {:.1} dB",
+                "Alle Spuren laufen hier zusammen · Kompressor + Limiter (max. -1 dB) · Absenkung {:.1} dB",
+                red
+            )
+        };
+        pt.text(pos2(lrect.left() + 14.0, lrect.top() + 20.0), Align2::LEFT_CENTER, text, FontId::proportional(13.5), pal().text);
+        if m.on {
+            // gain reduction bar: up to 12 dB
+            let bar = Rect::from_min_size(pos2(lrect.left() + 14.0, lrect.top() + 40.0), vec2((lrect.width() - 28.0).min(360.0), 10.0));
+            pt.rect_filled(bar, 4.0, pal().panel);
+            let w = bar.width() * (red / 12.0).clamp(0.0, 1.0);
+            pt.rect_filled(Rect::from_min_size(bar.min, vec2(w, bar.height())), 4.0, col);
+        }
+    }
+
     fn lane(&mut self, ui: &mut egui::Ui, rect: Rect, snap: &Snapshot, t: &TrackSnap, beat_len: f64, col: Color32) {
         let resp = ui.interact(rect, ui.id().with(("lane", t.id)), Sense::click_and_drag());
         let pt = ui.painter_at(rect);
@@ -250,18 +352,7 @@ impl App {
             let mid = cr.center().y;
             let hh = cr.height() * 0.46;
             let spp = beat_len / zoom as f64 / PEAK_STEP as f64; // peak values per pixel
-            let xa = x0.max(rect.left()) as i32;
-            let xb = x1.min(rect.right()) as i32;
-            for x in xa..xb {
-                let i0 = ((x as f32 - x0) as f64 * spp) as usize;
-                let i1 = (((x + 1) as f32 - x0) as f64 * spp).ceil() as usize;
-                let mut pk = 0.0f32;
-                for v in c.peaks.iter().take(i1.max(i0 + 1)).skip(i0) {
-                    pk = pk.max(*v);
-                }
-                let h = (pk.powf(0.8) * hh * 1.3).clamp(0.5, hh);
-                pt.vline(x as f32 + 0.5, mid - h..=mid + h, Stroke::new(1.0f32, Color32::from_white_alpha(210)));
-            }
+            paint_wave(&pt, &c.peaks, x0, x0.max(rect.left())..x1.min(rect.right()), spp, mid, hh);
             if let Some(p) = pointer {
                 if cr.contains(p) {
                     hit = Some(c);
@@ -318,6 +409,12 @@ impl App {
             }
             let r = Rect::from_min_max(pos2(x_of(start_b), rect.top() + 3.0), pos2(x_of(pos_b), rect.bottom() - 3.0));
             pt.rect_filled(r, 7.0, pal().red.linear_multiply(0.45));
+            if let Some(w) = &t.rec_wave {
+                let wx0 = x_of(w.start as f64 / beat_len);
+                let wx1 = x_of((w.start + (w.peaks.len() * PEAK_STEP) as i64) as f64 / beat_len);
+                let spp = beat_len / zoom as f64 / PEAK_STEP as f64;
+                paint_wave(&pt, &w.peaks, wx0, wx0.max(rect.left())..wx1.min(rect.right()), spp, r.center().y, r.height() * 0.46);
+            }
         }
         let px = x_of(snap.tr.pos as f64 / beat_len);
         pt.vline(px, rect.y_range(), Stroke::new(1.5f32, pal().text));

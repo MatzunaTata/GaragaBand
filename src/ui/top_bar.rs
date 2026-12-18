@@ -137,9 +137,13 @@ impl App {
                         self.save(true);
                     }
                     ui.separator();
-                    if ui.button(tr("Export as audio file (WAV)…", "Als Audiodatei (WAV) exportieren…")).clicked() {
+                    if ui.button(tr("Export as MP3…", "Als MP3 exportieren…")).clicked() {
                         ui.close_menu();
-                        self.export();
+                        self.export(true);
+                    }
+                    if ui.button(tr("Export as WAV (lossless)…", "Als WAV exportieren (verlustfrei)…")).clicked() {
+                        ui.close_menu();
+                        self.export(false);
                     }
                 });
                 if ui
@@ -204,6 +208,19 @@ impl App {
             }
             if ui.checkbox(&mut cnt, tr("Count-in", "Einzähler")).on_hover_text(tr("Counts in one bar before the recording starts (1-2-3-4)", "Zählt vor der Aufnahme einen Takt vor (1-2-3-4)")).changed() {
                 self.engine.lock().tr.count_in = cnt;
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!tp.recording, egui::Button::new(tr("🔍 Detect song", "🔍 Song erkennen")))
+                .on_hover_text(tr(
+                    "Listens for 20 seconds while you play and sing,
+then suggests the tempo and the key and checks tuning and levels.",
+                    "Hört 20 Sekunden zu, während du spielst und singst,
+schlägt dann Tempo und Tonart vor und prüft Stimmung und Pegel.",
+                ))
+                .clicked()
+            {
+                self.wizard = Some(super::wizard::Wizard::new());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (mr, _) = ui.allocate_exact_size(vec2(120.0, 24.0), Sense::hover());

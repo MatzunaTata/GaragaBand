@@ -174,11 +174,42 @@ fn save_load_export_roundtrip() {
         assert_eq!(e.tracks[3].notes.len(), 1);
     }
     let w = dir.join("t.wav");
-    crate::project::export_wav(&eng, &w).unwrap();
+    crate::project::export(&eng, &w).unwrap();
     let r = hound::WavReader::open(&w).unwrap();
     assert!(r.duration() > 72000);
-    let pk = r.into_samples::<i32>().map(|s| s.unwrap().abs()).max().unwrap();
+    let smp: Vec<i32> = r.into_samples::<i32>().map(|s| s.unwrap()).collect();
+    let pk = smp.iter().map(|s| s.abs()).max().unwrap();
     assert!(pk > 100_000, "export is silent: {pk}");
+    // the master track's look-ahead is taken out again: the clip starts where it should
+    let onset = |s: &[i32]| s.iter().position(|v| v.abs() > 1000).unwrap() / 2;
+    let on = onset(&smp);
+    eng.lock().mastering.on = false;
+    crate::project::export(&eng, &w).unwrap();
+    let raw: Vec<i32> = hound::WavReader::open(&w).unwrap().into_samples::<i32>().map(|s| s.unwrap()).collect();
+    assert!(on.abs_diff(onset(&raw)) <= 1, "mastered export shifted: {on} vs {}", onset(&raw));
+    // auto-mastering sets the master track to streaming loudness
+    let (gain, before, after) = crate::project::auto_master(&eng).unwrap();
+    // (this test mix is louder than the target, so it is turned down a little)
+    println!("auto: {gain:.1} dB, {before:.1} -> {after:.1} LUFS");
+    assert!(eng.lock().mastering.on && before > after);
+    assert!((after - crate::dsp::master::TARGET_LUFS).abs() < 0.3, "{after}");
+    // MP3: frame sync at the start and a size that fits 320 kbit/s for ~5 s of audio
+    let m = dir.join("t.mp3");
+    let lufs = crate::project::export(&eng, &m).unwrap().unwrap();
+    assert!((lufs - after).abs() < 0.5, "export {lufs} vs auto-mastering {after}");
+    // the master track is saved with the project
+    crate::project::save(&eng, &p).unwrap();
+    eng.lock().mastering = Default::default();
+    crate::project::load(&eng, &p).unwrap();
+    assert_eq!(eng.lock().mastering.gain_db, gain);
+    let bytes = std::fs::read(&m).unwrap();
+    assert!(bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0, "no MP3 frame header");
+    assert!(bytes.len() > 60_000 && bytes.len() < 400_000, "mp3 size {}", bytes.len());
+    // an empty song is refused before any file is written
+    let empty = Mutex::new(mk().0);
+    let m2 = dir.join("empty.mp3");
+    assert!(crate::project::export(&empty, &m2).is_err());
+    assert!(!m2.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -203,3 +234,36 @@ fn tracks_can_record_from_any_device_input() {
     assert!(e.tracks[0].in_meter > 0.3, "voice track listens to input 3");
     assert!(e.tracks[1].in_meter < 1e-6, "guitar track on input 2 hears nothing");
 }
+
+#[test]
+fn wizard_listens_to_the_inputs_of_the_audio_tracks() {
+    let (mut e, _tx) = mk();
+    e.start_listen(0.5);
+    run(&mut e, 12000, 0.5);
+    assert_eq!(e.snapshot().listen, Some((0.25, 0.5)));
+    run(&mut e, 48000, 0.5);
+    assert_eq!(e.snapshot().listen, Some((0.5, 0.5)));
+    let l = e.stop_listen().unwrap();
+    // voice on input 1, guitar on input 2
+    assert_eq!(l.inputs.iter().map(|(ch, d)| (*ch, d.len())).collect::<Vec<_>>(), vec![(0, 24000), (1, 24000)]);
+    assert!(l.inputs[0].1.iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.49);
+    assert!(e.snapshot().listen.is_none() && e.tracks[0].clips.is_empty());
+}
+
+#[test]
+fn waveform_is_available_while_recording() {
+    let (mut e, _tx) = mk();
+    e.selected = e.tracks[0].id;
+    e.tr.count_in = false;
+    e.record();
+    run(&mut e, 48000, 0.5);
+    let snap = e.snapshot();
+    let w = snap.tracks[0].rec_wave.as_ref().expect("no live waveform");
+    assert_eq!(w.peaks.len(), 48000usize.div_ceil(PEAK_STEP));
+    assert!(w.peaks.iter().all(|p| (p - 0.5).abs() < 0.01), "peaks do not follow the input");
+    assert_eq!(w.start, -e.latency_comp);
+    assert!(snap.tracks[1].rec_wave.is_none(), "unarmed track shows a waveform");
+    e.stop();
+    assert!(e.snapshot().tracks[0].rec_wave.is_none());
+}
+

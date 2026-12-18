@@ -70,7 +70,7 @@ impl TrackParams {
                 kind: TrackKind::Audio,
                 icon: 0,
                 input_ch: 0,
-                fx: (PRESETS[2].make)(),
+                fx: (PRESETS[1].make)(),
                 ..Default::default()
             },
             TrackPreset::Guitar => Self {
@@ -167,6 +167,10 @@ pub struct Track {
     pub(super) rec_active: bool,
     pub(super) rec_audio: Vec<f32>,
     pub(super) rec_segs: Vec<usize>,
+    /// Waveform of the take being recorded: one value per `PEAK_STEP`
+    /// samples of `rec_audio`, plus the peak of the chunk still filling up.
+    pub(super) rec_peaks: Vec<f32>,
+    pub(super) rec_peak: f32,
     pub(super) rec_notes: Vec<Note>,
     pub(super) held: [Option<(f64, u8)>; 128],
     pub(super) sounding: Vec<(f64, u8)>,
@@ -188,6 +192,8 @@ impl Track {
             rec_active: false,
             rec_audio: vec![],
             rec_segs: Vec::with_capacity(1024),
+            rec_peaks: vec![],
+            rec_peak: 0.0,
             rec_notes: Vec::with_capacity(8192),
             held: [None; 128],
             sounding: Vec::with_capacity(256),

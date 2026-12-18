@@ -6,10 +6,12 @@
 //! - `track`      track parameters, notes, audio clips
 //! - `pads`       the eight loop pads
 //! - `midi`       routing of incoming MIDI events
+//! - `listen`     capturing the inputs for the song wizard
 //! - `mixer`      the real-time render loop
 //! - `recording`  turning raw takes into clips
 //! - `snapshot`   read-only copies of the state for the UI
 
+mod listen;
 mod midi;
 mod mixer;
 mod pads;
@@ -28,6 +30,7 @@ pub use track::{
     PEAK_STEP,
 };
 
+use crate::dsp::master::{LiveMaster, MasterParams};
 use crate::dsp::{drums::DrumKit, fx::FxChain, synth::Synth};
 use crossbeam_channel::Receiver;
 use std::sync::Arc;
@@ -63,6 +66,9 @@ pub struct Engine {
     pub selected: u64,
     pub master_vol: f32,
     pub meter: [f32; 2],
+    /// Master track: mastering on the sum of all tracks.
+    pub mastering: MasterParams,
+    master_fx: LiveMaster,
     pub pads: Vec<Pad>,
     pub pad_clock: i64,
     pub pad_bars: u32,
@@ -71,6 +77,7 @@ pub struct Engine {
     /// Channels per frame of the `input` passed to [`Engine::process`].
     pub in_channels: usize,
     pub midi_activity: u32,
+    listen: Option<listen::Listen>,
     midi_rx: Receiver<MidiEvent>,
     next_id: u64,
     click_env: f32,
@@ -102,6 +109,8 @@ impl Engine {
             selected: 0,
             master_vol: 0.8,
             meter: [0.0; 2],
+            mastering: MasterParams::default(),
+            master_fx: LiveMaster::new(sr),
             pads: (0..NUM_PADS).map(|_| Pad::new()).collect(),
             pad_clock: 0,
             pad_bars: 2,
@@ -109,6 +118,7 @@ impl Engine {
             latency_comp: 0,
             in_channels: 2,
             midi_activity: 0,
+            listen: None,
             midi_rx,
             next_id: 1,
             click_env: 0.0,
@@ -129,6 +139,14 @@ impl Engine {
         let b = self.bar_len();
         let s = self.tr.loop_start_bar as i64 * b;
         (s, s + self.tr.loop_bars.max(1) as i64 * b)
+    }
+    /// Frames the master track delays the output by (part of the recording offset).
+    pub fn master_latency(&self) -> i64 {
+        if self.mastering.on {
+            self.master_fx.latency() as i64
+        } else {
+            0
+        }
     }
     pub fn new_id(&mut self) -> u64 {
         self.next_id += 1;
@@ -222,6 +240,8 @@ impl Engine {
             t.rec_audio = Vec::with_capacity(if audio && t.rec_active { cap } else { 0 });
             t.rec_segs.clear();
             t.rec_segs.push(0);
+            t.rec_peaks = Vec::with_capacity(t.rec_audio.capacity() / PEAK_STEP + 1);
+            t.rec_peak = 0.0;
             t.rec_notes.clear();
             t.held = [None; 128];
         }
@@ -273,6 +293,7 @@ impl Engine {
                     });
                 }
                 t.rec_active = false;
+                t.rec_peaks = vec![];
             }
             if raw.is_empty()
                 && self.undo.last().is_some_and(|u| {

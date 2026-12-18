@@ -10,6 +10,7 @@ impl App {
         stop_and_finish(&self.engine);
         let mut e = self.engine.lock();
         e.tracks.clear();
+        e.mastering = Default::default();
         for i in 0..NUM_PADS {
             e.pad_clear(i);
         }
@@ -60,21 +61,34 @@ impl App {
         }
     }
 
-    pub(super) fn export(&mut self) {
-        let Some(p) = rfd::FileDialog::new()
+    pub(super) fn export(&mut self, mp3: bool) {
+        let (filter, ext) = if mp3 { (tr("MP3 audio", "MP3-Audio"), "mp3") } else { (tr("WAV audio", "WAV-Audio"), "wav") };
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string());
+        let name = name.unwrap_or_else(|| tr("My Song", "Mein Song").to_string());
+        let Some(mut p) = rfd::FileDialog::new()
             .set_title(tr("Export song as audio file", "Song als Audiodatei exportieren"))
-            .add_filter(tr("WAV audio", "WAV-Audio"), &["wav"])
-            .set_file_name(tr("My Song.wav", "Mein Song.wav"))
+            .add_filter(filter, &[ext])
+            .set_file_name(format!("{name}.{ext}"))
             .save_file()
         else {
             return;
         };
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+            p.set_extension(ext);
+        }
         stop_and_finish(&self.engine);
         self.say(tr("Exporting… one moment", "Exportiere… einen Moment"));
         let (eng, res) = (self.engine.clone(), self.export_result.clone());
         std::thread::spawn(move || {
-            let msg = match project::export_wav(&eng, &p) {
-                Ok(()) => trf!("Export finished: {}", "Fertig exportiert: {}", p.display()),
+            let msg = match project::export(&eng, &p) {
+                Ok(Some(lufs)) if lufs < -18.0 => trf!(
+                    "Export finished: {} ({:.0} LUFS – quite quiet, try ✨ Auto-mastering on the master track)",
+                    "Fertig exportiert: {} ({:.0} LUFS – recht leise, probier ✨ Auto-Mastering in der Master-Spur)",
+                    p.display(),
+                    lufs
+                ),
+                Ok(Some(lufs)) => trf!("Export finished: {} ({:.0} LUFS)", "Fertig exportiert: {} ({:.0} LUFS)", p.display(), lufs),
+                Ok(None) => trf!("Export finished: {}", "Fertig exportiert: {}", p.display()),
                 Err(e) => trf!("Export failed: {}", "Export fehlgeschlagen: {}", e),
             };
             *res.lock() = Some(msg);

@@ -140,6 +140,11 @@ impl PitchDetector {
         None
     }
 
+    /// Time between two analysis steps.
+    pub fn hop_seconds(&self) -> f32 {
+        self.hop as f32 / self.ds_sr
+    }
+
     fn analyze(&mut self) -> Option<f32> {
         let x = &self.buf[self.pos - self.n..self.pos];
         let w = self.w;
@@ -228,6 +233,8 @@ pub struct Autotune {
     voiced: bool,
     voiced_frames: u32,
     cur_note: f32,
+    /// Sung pitch averaged over a vibrato cycle; the note is chosen from this.
+    avg_midi: f32,
     hist: [f32; 3],
     /// For the UI: detected pitch (MIDI, 0 = none) and correction in cents
     pub disp_midi: f32,
@@ -252,6 +259,7 @@ impl Autotune {
             voiced: false,
             voiced_frames: 0,
             cur_note: -1.0,
+            avg_midi: 0.0,
             hist: [0.0; 3],
             disp_midi: 0.0,
             disp_cents: 0.0,
@@ -274,8 +282,18 @@ impl Autotune {
                 };
                 self.voiced = true;
                 self.period = (self.sr / (440.0 * 2f32.powf((midi - 69.0) / 12.0))).clamp(self.sr / 1100.0, self.sr / 60.0);
-                let cand = nearest_scale_note(midi, p.key, p.scale);
-                if self.cur_note < 0.0 || (midi - cand).abs() + 0.2 < (midi - self.cur_note).abs() {
+                // The note is picked from the average pitch. Picking it from the
+                // momentary pitch makes a wide vibrato flip between two notes,
+                // and the correction then fights the vibrato instead of
+                // centring it. A real step to another note restarts the average.
+                if self.voiced_frames == 1 || (midi - self.avg_midi).abs() > 0.8 {
+                    self.avg_midi = midi;
+                } else {
+                    let avg_s = 0.02 + 0.13 * p.natural.clamp(0.0, 1.0);
+                    self.avg_midi += (midi - self.avg_midi) * (1.0 - (-self.det.hop_seconds() / avg_s).exp());
+                }
+                let cand = nearest_scale_note(self.avg_midi, p.key, p.scale);
+                if self.cur_note < 0.0 || (self.avg_midi - cand).abs() + 0.2 < (self.avg_midi - self.cur_note).abs() {
                     self.cur_note = cand;
                 }
                 self.target = ((self.cur_note - midi) * p.amount.clamp(0.0, 1.0)).clamp(-3.0, 3.0);
@@ -444,5 +462,32 @@ mod tests {
         let e_in: f32 = src[24000..].iter().map(|v| v * v).sum();
         let e_out: f32 = sig[24000..].iter().map(|v| v * v).sum();
         assert!((e_out / e_in - 1.0).abs() < 0.1, "{}", e_out / e_in);
+    }
+
+    #[test]
+    fn vibrato_is_centred_on_one_note() {
+        // 34 cents sharp of A3 with a +-30 cent vibrato: the peaks of the
+        // vibrato are closer to A#3, but the note that is meant is A3.
+        let sr = 48000.0;
+        let mut ph = 0.0f64;
+        let mut sig: Vec<f32> = (0..96000)
+            .map(|i| {
+                let t = i as f32 / sr;
+                let f = 220.0 * 1.02 * 2f32.powf(30.0 / 1200.0 * (2.0 * std::f32::consts::PI * 5.5 * t).sin());
+                ph += f as f64 / sr as f64;
+                (1..12).map(|h| (2.0 * PI * ph * h as f64).sin() as f32 / h as f32).sum::<f32>() * 0.15
+            })
+            .collect();
+        let mut at = Autotune::new(sr);
+        let p = AutotuneParams { on: true, natural: 0.65, ..Default::default() };
+        let mut cents = vec![];
+        for ch in sig.chunks_mut(64) {
+            at.process(ch, &p);
+            cents.push(at.disp_cents);
+        }
+        let c = &cents[300..];
+        let mean = c.iter().sum::<f32>() / c.len() as f32;
+        assert!((mean + 34.0).abs() < 5.0, "average correction {mean} cents");
+        assert!(c.iter().all(|v| *v < -15.0 && *v > -55.0), "correction jumps between notes");
     }
 }

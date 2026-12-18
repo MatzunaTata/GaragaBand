@@ -4,7 +4,7 @@
 // loops are the clearest way to write them.
 #![allow(clippy::needless_range_loop)]
 
-use super::{input_sample, Engine, Note, PadState, TrackKind, MAX_BLOCK};
+use super::{input_sample, Engine, Note, PadState, TrackKind, MAX_BLOCK, PEAK_STEP};
 
 /// Fader position (0..1) to linear gain: quadratic taper, unity gain at 0.8.
 #[inline]
@@ -73,6 +73,8 @@ impl Engine {
         let rec_start = self.tr.rec_start;
         let meter_k = (-(n as f32) / (sr * 0.25)).exp();
 
+        self.listen_block(&input[..n * in_channels]);
+
         let mut ml = [0.0f32; MAX_BLOCK];
         let mut mr = [0.0f32; MAX_BLOCK];
         let mut cl = [0.0f32; MAX_BLOCK];
@@ -92,7 +94,15 @@ impl Engine {
                 }
                 t.in_meter = (t.in_meter * meter_k).max(pk);
                 if recording && t.rec_active {
-                    t.rec_audio.extend_from_slice(&live[..n]);
+                    for &v in &live[..n] {
+                        t.rec_audio.push(v);
+                        t.rec_peak = t.rec_peak.max(v.abs());
+                        // never grows the buffer here: no allocation on the audio thread
+                        if t.rec_audio.len() % PEAK_STEP == 0 && t.rec_peaks.len() < t.rec_peaks.capacity() {
+                            t.rec_peaks.push(t.rec_peak);
+                            t.rec_peak = 0.0;
+                        }
+                    }
                 }
                 if t.params.monitor {
                     mono.copy_from_slice(&live[..n]);
@@ -260,7 +270,19 @@ impl Engine {
         let mg = fader_gain(self.master_vol);
         let rel = 1.0 - (-1.0 / (sr * 0.2)).exp();
         let mut pk = [0.0f32; 2];
+        let mastering = self.mastering;
         for i in 0..n {
+            if mastering.on {
+                // The master track makes the mix loud and safe; the master
+                // volume only sets how loud you listen (export: unity gain).
+                let (a, b) = self.master_fx.process(ml[i], mr[i], &mastering);
+                let (a, b) = (a * mg.min(1.0), b * mg.min(1.0));
+                pk[0] = pk[0].max(a.abs());
+                pk[1] = pk[1].max(b.abs());
+                out[i * 2] = a;
+                out[i * 2 + 1] = b;
+                continue;
+            }
             let (mut a, mut b) = (ml[i] * mg, mr[i] * mg);
             let peak = a.abs().max(b.abs());
             let want = if peak > 0.95 { 0.95 / peak } else { 1.0 };

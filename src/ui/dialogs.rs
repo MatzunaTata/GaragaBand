@@ -9,6 +9,7 @@ use eframe::egui::{self, Align2, Color32, RichText};
 
 impl App {
     pub(super) fn windows(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        self.wizard_window(ctx, snap);
         if let Some(id) = self.confirm_delete {
             let name = snap.tracks.iter().find(|t| t.id == id).map(|t| t.params.name.clone()).unwrap_or_default();
             egui::Window::new(tr("Delete track?", "Spur löschen?"))
@@ -114,7 +115,9 @@ impl App {
                     ui.label(RichText::new(t).font(semibold(16.0)));
                 };
                 h(ui, tr("1. Getting ready", "1. Vorbereiten"));
-                ui.label(tr("• Plug headphones and microphone/guitar into your audio interface and connect a MIDI keyboard via USB if you have one.\n• The status bar at the bottom shows whether everything was detected (green dot).\n• Switch off “Direct Monitor” on the interface (if it has one) – the app lets you hear yourself with effects.", "• Kopfhörer und Mikrofon/Gitarre ans Audio-Interface anschließen, ein MIDI-Keyboard (falls vorhanden) per USB anstecken.\n• Unten in der Statuszeile siehst du, ob alles erkannt wurde (grüner Punkt).\n• Am Interface »Direct Monitor« ausschalten (falls vorhanden) – die App lässt dich selbst mit Effekten hören."));
+                ui.label(tr("• Plug headphones and microphone/guitar into your audio interface and connect a MIDI keyboard via USB if you have one.\n• The status bar at the bottom shows whether everything was detected (green dot).\n• Switch off “Direct Monitor” on the interface (if it has one) – the app lets you hear yourself with effects.
+• “🔍 Detect song” at the top listens for 20 seconds while you play and sing, then suggests tempo and key and checks tuning and levels.", "• Kopfhörer und Mikrofon/Gitarre ans Audio-Interface anschließen, ein MIDI-Keyboard (falls vorhanden) per USB anstecken.\n• Unten in der Statuszeile siehst du, ob alles erkannt wurde (grüner Punkt).\n• Am Interface »Direct Monitor« ausschalten (falls vorhanden) – die App lässt dich selbst mit Effekten hören.
+• »🔍 Song erkennen« oben hört 20 Sekunden zu, während du spielst und singst, schlägt dann Tempo und Tonart vor und prüft Stimmung und Pegel."));
                 h(ui, tr("2. Recording", "2. Aufnehmen"));
                 ui.label(tr("• On the left, click the track you want to record on (🎤 voice, 🎸 guitar, 🎹 keyboard, 🥁 drums).\n• Press ⏺ Record. It starts after the count-in (1-2-3-4).\n• ⏹ Stop or the space bar ends the recording.\n• Not happy with it? Use “↩ Undo”, or click the recording and press Del.", "• Links die Spur anklicken, auf der du aufnehmen willst (🎤 Stimme, 🎸 Gitarre, 🎹 Keyboard, 🥁 Schlagzeug).\n• ⏺ Aufnehmen drücken. Nach dem Einzähler (1-2-3-4) geht es los.\n• ⏹ Stopp oder die Leertaste beendet die Aufnahme.\n• Nicht gut geworden? »↩ Rückgängig« oder Aufnahme anklicken und Entf drücken."));
                 h(ui, tr("3. Keyboard and drum pads", "3. Keyboard und Drum-Pads"));
@@ -126,7 +129,7 @@ impl App {
                 h(ui, tr("6. Loop pads", "6. Loop-Pads"));
                 ui.label(tr("• “Loop pads” at the bottom: 8 slots for short loops that run in time.\n• Click an empty pad = record the selected track. Filled pad = start/stop.\n• “Load preset beats” gives you an instant drum backing.", "• Unten »Loop-Pads«: 8 Felder für kurze Schleifen, die im Takt laufen.\n• Leeres Pad anklicken = die ausgewählte Spur aufnehmen. Volles Pad = Start/Stopp.\n• »Fertige Beats laden« gibt dir sofort Schlagzeug-Begleitung."));
                 h(ui, tr("7. Done?", "7. Fertig?"));
-                ui.label(tr("• “📁 File → Save” stores the project.\n• “Export as audio file” creates a WAV file you can share.", "• »📁 Datei → Speichern« sichert das Projekt.\n• »Als Audiodatei exportieren« macht eine WAV-Datei zum Verschicken."));
+                ui.label(tr("• “📁 File → Save” stores the project.\n• “Export as MP3” creates a small file you can share; WAV is lossless. “✨ Auto-mastering” on the master track makes it as loud as songs on Spotify.", "• »📁 Datei → Speichern« sichert das Projekt.\n• »Als MP3 exportieren« macht eine kleine Datei zum Verschicken, WAV ist verlustfrei. »✨ Auto-Mastering« in der Master-Spur macht den Song so laut wie Songs auf Spotify."));
             });
         });
         if self.show_help && !open && !self.cfg.help_shown {

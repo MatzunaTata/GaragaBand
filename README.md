@@ -1,7 +1,7 @@
 # GaragaBand
 
 A simple, beginner-friendly music studio for Windows, written in Rust.
-Record vocals and guitar, play synths and drums from a MIDI keyboard, layer loops and export the result as a WAV file — without having to learn a full-blown DAW.
+Record vocals and guitar, play synths and drums from a MIDI keyboard, layer loops and export the result as an MP3 or WAV file — without having to learn a full-blown DAW.
 
 ![GaragaBand main window](docs/screenshots/main.png)
 
@@ -19,6 +19,7 @@ The file is not code-signed, so Windows SmartScreen may ask for confirmation on 
 - **Multitrack recording** — voice and guitar tracks with live monitoring, waveform display, drag-to-move clips and undo
 - **Built-in instruments** — a polyphonic synth with 10 sounds (piano, e-piano, organ, strings, pads, bass, bells …) and two synthesized drum kits
 - **Autotune** — real-time pitch correction, from an inaudible touch-up to the full robot effect, with key and scale selection
+- **Song wizard** — listens for 20 seconds while you play and sing, then suggests tempo and key and checks tuning and input levels
 - **Effects per track** — equalizer, compressor, overdrive, chorus, echo and four reverb types, plus one-click sound presets
 - **Loop mode** — repeat a section and layer a new take on every pass
 - **Loop pads** — 8 pads for bar-synced loops, recorded live or filled with preset drum beats
@@ -28,7 +29,8 @@ The file is not code-signed, so Windows SmartScreen may ask for confirmation on 
 - **MIDI** — plug-and-play for any class-compliant keyboard or pad controller; keys play the synth, pads (MIDI channel 10) play the drums
 - **English and German** user interface, switchable at any time
 - **Dark and light theme** — switch with the ☀ / 🌙 button in the top bar
-- **Save, load and export** — projects as a JSON file plus WAV clips, final mix as 24-bit WAV
+- **Master track** — glue compressor and true-peak limiter (-1 dBTP) on the sum of all tracks, heard live; ✨ Auto-mastering sets streaming loudness (-14 LUFS)
+- **Save, load and export** — projects as a JSON file plus WAV clips, final mix as MP3 (320 kbit/s) or 24-bit WAV
 
 ## Screenshots
 
@@ -49,7 +51,7 @@ The interface in German:
 1. Plug in your headphones and your microphone/guitar. GaragaBand picks a USB audio interface automatically if it recognises one and otherwise uses the Windows default devices (change this under **⚙ Audio**).
 2. Click the track you want to record on, press **⏺ Record** and start after the count-in.
 3. Press **⏹ Stop** (or the space bar). Not happy? **↩ Undo**.
-4. Shape the sound under **Sound & effects**, then use **📁 File → Export as audio file** to get a WAV.
+4. Shape the sound under **Sound & effects**, then use **📁 File → Export as MP3** (or WAV for lossless) to get your song.
 
 No MIDI keyboard? The computer keys `A S D F G H J K` (and `W E T Y U` for the black keys) play the selected instrument.
 
@@ -88,7 +90,7 @@ Useful flags for development: `--no-audio` (do not open an audio device), `--dem
 src/
 ├── main.rs        entry point and command line flags
 ├── i18n.rs        English/German text layer
-├── project.rs     save, load, WAV export
+├── project.rs     save, load, WAV/MP3 export
 ├── audio/         WASAPI device I/O and MIDI input
 ├── dsp/           synth, drum kit, effects, autotune
 ├── engine/        tracks, transport, recording, loop pads, mixer

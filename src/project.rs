@@ -1,8 +1,9 @@
-//! Saving/loading projects and exporting the song as a WAV file.
+//! Saving/loading projects and exporting the song as a WAV or MP3 file.
 //!
 //! A project is a JSON file (`.gbp`) next to a `<name>_audio` folder that holds
 //! the recorded clips and loop pads as 32-bit float WAV files.
 
+use crate::dsp::master;
 use crate::engine::{make_clip, Engine, Note, PadState, Track, TrackParams};
 use crate::i18n::tr;
 use crate::trf;
@@ -46,6 +47,8 @@ struct ProjFile {
     loop_bars: u32,
     metronome: bool,
     count_in: bool,
+    #[serde(default)]
+    mastering: master::MasterParams,
     tracks: Vec<TrackFile>,
     #[serde(default)]
     pads: Vec<PadFile>,
@@ -137,6 +140,7 @@ pub fn save(engine: &Mutex<Engine>, path: &Path) -> Result<(), String> {
             loop_bars: e.tr.loop_bars,
             metronome: e.tr.metronome,
             count_in: e.tr.count_in,
+            mastering: e.mastering,
             tracks: vec![],
             pads: vec![],
         };
@@ -219,6 +223,7 @@ pub fn load(engine: &Mutex<Engine>, path: &Path) -> Result<(), String> {
     e.tr.metronome = pf.metronome;
     e.tr.count_in = pf.count_in;
     e.master_vol = pf.master_vol;
+    e.mastering = pf.mastering;
     for i in 0..e.pads.len() {
         e.pad_clear(i);
     }
@@ -232,9 +237,14 @@ pub fn load(engine: &Mutex<Engine>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Renders the whole song offline into a 24-bit WAV file.
-pub fn export_wav(engine: &Mutex<Engine>, path: &Path) -> Result<(), String> {
+/// Renders the whole song offline into interleaved stereo samples.
+/// `mastered: false` leaves out the master track (for measuring the raw mix).
+fn render_song(engine: &Mutex<Engine>, mastered: bool) -> Result<(f32, Vec<f32>), String> {
     let mut e = engine.lock().clone_for_render();
+    if !mastered {
+        e.mastering.on = false;
+        e.master_vol = 0.8; // unity gain
+    }
     let end = e.song_end();
     if end <= 0 {
         return Err(tr("The song is still empty - record something first.", "Der Song ist noch leer – nimm zuerst etwas auf.").into());
@@ -242,21 +252,82 @@ pub fn export_wav(engine: &Mutex<Engine>, path: &Path) -> Result<(), String> {
     let sr = e.sr;
     // song length plus a tail so reverb and echo can ring out
     let total = end as usize + (sr * 3.5) as usize;
-    let spec = hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
     e.tr.pos = 0;
     e.tr.loop_on = false;
     e.play();
     const BLOCK: usize = 512; // frames per render call
     let input = [0.0f32; BLOCK * 2];
     let mut out = [0.0f32; BLOCK * 2];
-    let mut done = 0;
-    while done < total {
+    let lat = e.master_latency() as usize;
+    let mut song = Vec::with_capacity((total + lat + BLOCK) * 2);
+    while song.len() < (total + lat) * 2 {
         e.process(&input, &mut out);
-        for s in out.iter() {
-            w.write_sample((s * 8388607.0) as i32).map_err(|e| e.to_string())?;
-        }
-        done += BLOCK;
+        song.extend_from_slice(&out);
+    }
+    // the master track delays the output a little: line it up again
+    song.drain(..lat * 2);
+    Ok((sr, song))
+}
+
+/// Auto-mastering: sets the master track's gain so the song reaches
+/// streaming loudness. Returns the gain in dB and the loudness before and after.
+pub fn auto_master(engine: &Mutex<Engine>) -> Result<(f32, f32, f32), String> {
+    let (sr, song) = render_song(engine, false)?;
+    let Some((gain_db, before, after)) = master::auto_gain(&song, sr, master::TARGET_LUFS) else {
+        return Err(tr("The song is silent.", "Der Song ist stumm.").into());
+    };
+    engine.lock().mastering = master::MasterParams { on: true, gain_db };
+    Ok((gain_db, before, after))
+}
+
+/// Renders the song, exactly as it is heard, into a WAV or MP3 file depending
+/// on the file extension. Returns its loudness in LUFS.
+pub fn export(engine: &Mutex<Engine>, path: &Path) -> Result<Option<f32>, String> {
+    let (sr, song) = render_song(engine, true)?;
+    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp3")) {
+        write_mp3(path, sr, &song)?;
+    } else {
+        write_export_wav(path, sr, &song)?;
+    }
+    Ok(master::loudness(&song, sr))
+}
+
+/// Writes interleaved stereo samples as a 24-bit WAV file.
+fn write_export_wav(path: &Path, sr: f32, song: &[f32]) -> Result<(), String> {
+    let spec = hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    for s in song {
+        w.write_sample((s.clamp(-1.0, 1.0) * 8388607.0) as i32).map_err(|e| e.to_string())?;
     }
     w.finalize().map_err(|e| e.to_string())
+}
+
+/// Writes interleaved stereo samples as a 320 kbit/s MP3 file.
+fn write_mp3(path: &Path, sr: f32, song: &[f32]) -> Result<(), String> {
+    use mp3lame_encoder::{max_required_buffer_size, Bitrate, Builder, FlushNoGap, InterleavedPcm, Mode, Quality};
+    let sr = sr as u32;
+    let err = |e: &dyn std::fmt::Display| trf!("MP3 encoder: {}", "MP3-Encoder: {}", e);
+    let mut b = Builder::new().ok_or_else(|| err(&"LAME"))?;
+    b.set_num_channels(2).map_err(|e| err(&e))?;
+    b.set_sample_rate(sr).map_err(|e| err(&e))?;
+    // MP3 only goes up to 48 kHz; LAME resamples higher interface rates
+    if sr > 48000 {
+        b.set_output_sample_rate(std::num::NonZeroU32::new(if sr.is_multiple_of(44100) { 44100 } else { 48000 })).map_err(|e| err(&e))?;
+    }
+    b.set_brate(Bitrate::Kbps320).map_err(|e| err(&e))?;
+    b.set_mode(Mode::JointStereo).map_err(|e| err(&e))?;
+    b.set_quality(Quality::NearBest).map_err(|e| err(&e))?;
+    b.set_to_write_vbr_tag(false).map_err(|e| err(&e))?;
+    let mut enc = b.build().map_err(|e| err(&e))?;
+    let mut mp3 = Vec::new();
+    let mut clipped = Vec::new();
+    for block in song.chunks(8192) {
+        clipped.clear();
+        clipped.extend(block.iter().map(|s| s.clamp(-1.0, 1.0)));
+        mp3.reserve(max_required_buffer_size(clipped.len() / 2));
+        enc.encode_to_vec(InterleavedPcm(&clipped[..]), &mut mp3).map_err(|e| err(&e))?;
+    }
+    mp3.reserve(7200);
+    enc.flush_to_vec::<FlushNoGap>(&mut mp3).map_err(|e| err(&e))?;
+    std::fs::write(path, &mp3).map_err(|e| e.to_string())
 }

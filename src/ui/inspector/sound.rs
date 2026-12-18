@@ -169,6 +169,7 @@ impl App {
                     |ui| {
                         sl(ui, tr("Bass", "Bässe"), &mut fx.bass, -12.0..=12.0);
                         sl(ui, tr("Mids", "Mitten"), &mut fx.mid, -12.0..=12.0);
+                        sl(ui, tr("Presence (clarity)", "Präsenz (Klarheit)"), &mut fx.presence, -12.0..=12.0);
                         sl(ui, tr("Treble", "Höhen"), &mut fx.treble, -12.0..=12.0);
                         sl(ui, tr("Filter out rumble", "Rumpeln wegfiltern"), &mut fx.lowcut, 20.0..=250.0);
                     },
